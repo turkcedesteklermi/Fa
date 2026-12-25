@@ -31,31 +31,10 @@
       margin: 0 auto;
       background: var(--bg);
     }
-    .status {
-      height: 6px;
-      width: 100%;
-      background: #141820;
-      position: relative;
-      overflow: hidden;
-    }
-    .status::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      width: 36px;
-      border-radius: 999px;
-      background: var(--danger);
-      left: 12px;
-      transition: background .25s ease, width .25s ease;
-    }
-    .app.ready .status::after {
-      background: #22c55e;
-      width: 12px;
-    }
     .qbar {
       height: 3px;
       width: 100%;
-      background: transparent;
+      background: #141820;
       overflow: hidden;
     }
     .qbar > i {
@@ -65,6 +44,13 @@
       background: var(--accent);
       transition: width .2s ease;
     }
+    .err {
+      font-size: 11px;
+      color: #fca5a5;
+      padding: 4px 12px;
+      display: none;
+      word-break: break-all;
+    }
     .feed {
       flex: 1;
       overflow-y: auto;
@@ -72,8 +58,6 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      scrollbar-width: thin;
-      scrollbar-color: var(--line) transparent;
     }
     .msg {
       align-self: flex-start;
@@ -85,7 +69,6 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
-      position: relative;
     }
     .msg.mine {
       align-self: flex-end;
@@ -109,7 +92,6 @@
       width: min(280px, 70vw);
       height: 36px;
       filter: invert(1) hue-rotate(180deg);
-      opacity: .9;
     }
     .file-card {
       display: inline-flex;
@@ -123,13 +105,9 @@
       text-decoration: none;
     }
     .meta {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 6px;
       font-size: 11px;
       color: var(--muted);
-      letter-spacing: .04em;
+      text-align: right;
     }
     .bar {
       display: grid;
@@ -151,10 +129,7 @@
       place-items: center;
       cursor: pointer;
       padding: 0;
-      transition: transform .08s ease, border-color .2s ease, background .2s ease;
     }
-    button:active, .pick:active { transform: scale(.94); }
-    button:disabled { opacity: .35; pointer-events: none; }
     button.rec {
       border-color: var(--danger);
       background: rgba(239, 68, 68, .18);
@@ -171,62 +146,40 @@
       color: var(--ink);
       padding: 11px 14px;
       font-size: 15px;
-      line-height: 1.35;
       outline: none;
     }
-    textarea:focus { border-color: #334663; }
     .send {
       background: var(--accent);
       border-color: var(--accent);
       color: #041018;
     }
     svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-    .meter {
-      position: fixed;
-      top: 14px;
-      right: 14px;
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: transparent;
-      pointer-events: none;
-    }
-    .meter.on {
-      background: var(--danger);
-      box-shadow: 0 0 0 8px rgba(239, 68, 68, .22);
-    }
   </style>
 </head>
 <body>
   <div class="app" id="app">
-    <div class="status"></div>
     <div class="qbar"><i id="qfill"></i></div>
+    <div class="err" id="err"></div>
     <div class="feed" id="feed"></div>
     <div class="bar">
       <label class="pick" for="fileInput">
         <svg viewBox="0 0 24 24"><path d="M21.44 11.05l-8.49 8.49a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
       </label>
       <input id="fileInput" type="file" multiple hidden accept="audio/*,image/*,video/*,.pdf,.txt,.zip" />
-
       <button id="micBtn" type="button">
         <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/><path d="M8 22h8"/></svg>
       </button>
-
       <textarea id="input" rows="1"></textarea>
-
       <button id="sendBtn" class="send" type="button">
         <svg viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2L15 22l-4-9-9-4 20-7z"/></svg>
       </button>
     </div>
   </div>
-  <div class="meter" id="meter"></div>
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
-    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
-    import { initializeAppCheck, ReCaptchaV3Provider } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app-check.js";
     import {
-      getDatabase, ref, push, set, update, query, orderByChild, startAt, onChildAdded, onChildChanged, serverTimestamp
+      getDatabase, ref, push, set, update, query, orderByChild, limitToLast, onChildAdded, onChildChanged, serverTimestamp
     } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-database.js";
 
     const firebaseConfig = {
@@ -236,79 +189,67 @@
       projectId: "FIREBASE_PROJECT_ID",
       appId: "FIREBASE_APP_ID"
     };
-    const RECAPTCHA_SITE_KEY = "RECAPTCHA_V3_SITE_KEY";
 
-    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
     const CHUNK_SIZE = 180000;
     const CHUNK_DELAY_MS = 220;
     const SEND_GAP_MS = 3000;
 
-    const app = initializeApp(firebaseConfig);
-    if (RECAPTCHA_SITE_KEY && !RECAPTCHA_SITE_KEY.startsWith("RECAPTCHA_")) {
-      initializeAppCheck(app, {
-        provider: new ReCaptchaV3Provider(RECAPTCHA_SITE_KEY),
-        isTokenAutoRefreshEnabled: true
-      });
-    }
+    const clientId = (() => {
+      const k = "rtdb_cid";
+      let v = localStorage.getItem(k);
+      if (!v) {
+        v = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2);
+        localStorage.setItem(k, v);
+      }
+      return v;
+    })();
 
-    const auth = getAuth(app);
+    const app = initializeApp(firebaseConfig);
     const db = getDatabase(app);
 
-    const appEl = document.getElementById("app");
     const qfill = document.getElementById("qfill");
+    const errEl = document.getElementById("err");
     const feed = document.getElementById("feed");
     const input = document.getElementById("input");
     const sendBtn = document.getElementById("sendBtn");
     const micBtn = document.getElementById("micBtn");
-    const meter = document.getElementById("meter");
     const fileInput = document.getElementById("fileInput");
 
-    let uid = null;
-    let lastSend = 0;
-    let recorder = null;
-    let chunks = [];
-    const seen = new Set();
     const queue = [];
     let draining = false;
-    let feedStarted = false;
+    let lastSend = 0;
+    let recorder = null;
+    let recChunks = [];
 
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-    const pulseErr = (err) => {
-      console.error(err);
-      appEl.style.outline = "2px solid #ef4444";
-      setTimeout(() => { appEl.style.outline = ""; }, 1200);
+    const showErr = (e) => {
+      errEl.textContent = e?.code || e?.message || String(e);
+      errEl.style.display = "block";
     };
-
-    const setProgress = (pct) => {
-      qfill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-      if (pct >= 100 || pct <= 0) {
-        setTimeout(() => { if (!draining) qfill.style.width = "0%"; }, 500);
-      }
+    const clearErr = () => {
+      errEl.textContent = "";
+      errEl.style.display = "none";
     };
-
+    const setProgress = (p) => {
+      qfill.style.width = `${Math.max(0, Math.min(100, p))}%`;
+    };
     const fmtTime = (ts) => {
       if (!ts) return "";
       const d = new Date(ts);
-      return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
+      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     };
-
     const assembleSrc = (m) => {
       if (m.data) return m.data;
-      if (m.url) return m.url;
-      if (Array.isArray(m.chunks) && m.chunks.length) return m.chunks.join("");
+      if (Array.isArray(m.chunks)) return m.chunks.join("");
       if (m.chunks && typeof m.chunks === "object") {
-        return Object.keys(m.chunks)
-          .sort((a, b) => Number(a) - Number(b))
-          .map((k) => m.chunks[k])
-          .join("");
+        return Object.keys(m.chunks).sort((a, b) => Number(a) - Number(b)).map((k) => m.chunks[k]).join("");
       }
       return "";
     };
 
-    const buildMsgEl = (id, m) => {
+    const buildEl = (id, m) => {
       const el = document.createElement("div");
-      el.className = "msg" + (m.uid === uid ? " mine" : "");
+      el.className = "msg" + (m.cid === clientId ? " mine" : "");
       el.dataset.id = id;
       const src = assembleSrc(m);
 
@@ -319,26 +260,16 @@
         el.appendChild(t);
       } else if (m.type === "image" && src) {
         const img = document.createElement("img");
-        img.src = src;
-        img.loading = "lazy";
-        el.appendChild(img);
+        img.src = src; img.loading = "lazy"; el.appendChild(img);
       } else if (m.type === "video" && src) {
-        const vid = document.createElement("video");
-        vid.src = src;
-        vid.controls = true;
-        vid.preload = "metadata";
-        el.appendChild(vid);
+        const v = document.createElement("video");
+        v.src = src; v.controls = true; v.preload = "metadata"; el.appendChild(v);
       } else if (m.type === "audio" && src) {
-        const aud = document.createElement("audio");
-        aud.src = src;
-        aud.controls = true;
-        aud.preload = "metadata";
-        el.appendChild(aud);
+        const a = document.createElement("audio");
+        a.src = src; a.controls = true; a.preload = "metadata"; el.appendChild(a);
       } else if (m.type === "file" && src) {
         const a = document.createElement("a");
-        a.className = "file-card";
-        a.href = src;
-        a.download = "file";
+        a.className = "file-card"; a.href = src; a.download = "file";
         a.innerHTML = `<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6"/><path d="M9 15l3 3 3-3"/></svg>`;
         el.appendChild(a);
       }
@@ -350,23 +281,13 @@
       return el;
     };
 
-    const renderMessage = (id, m) => {
-      if (!m || !m.createdAt || (Date.now() - m.createdAt) > SEVEN_DAYS_MS) return;
-      const existing = feed.querySelector(`[data-id="${id}"]`);
-      const nextEl = buildMsgEl(id, m);
-      if (existing) {
-        existing.replaceWith(nextEl);
-      } else {
-        seen.add(id);
-        feed.appendChild(nextEl);
-      }
+    const renderMsg = (id, m) => {
+      if (!m) return;
+      const next = buildEl(id, m);
+      const old = feed.querySelector(`[data-id="${id}"]`);
+      if (old) old.replaceWith(next);
+      else feed.appendChild(next);
       feed.scrollTop = feed.scrollHeight;
-    };
-
-    const waitRateLimit = async () => {
-      const wait = SEND_GAP_MS - (Date.now() - lastSend);
-      if (wait > 0) await sleep(wait);
-      lastSend = Date.now();
     };
 
     const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
@@ -376,88 +297,65 @@
       r.readAsDataURL(blob);
     });
 
-    const sendTextJob = async (text) => {
-      await waitRateLimit();
-      const msgKey = push(ref(db, "messages")).key;
+    const waitGap = async () => {
+      const wait = SEND_GAP_MS - (Date.now() - lastSend);
+      if (wait > 0) await sleep(wait);
+      lastSend = Date.now();
+    };
+
+    const sendText = async (text) => {
+      await waitGap();
+      const key = push(ref(db, "messages")).key;
       await update(ref(db), {
-        [`messages/${msgKey}`]: {
-          uid,
-          type: "text",
-          text,
-          createdAt: serverTimestamp()
-        },
-        [`rateLimits/${uid}`]: serverTimestamp()
+        [`messages/${key}`]: { cid: clientId, type: "text", text, createdAt: serverTimestamp() }
       });
       setProgress(100);
     };
 
-    const sendMediaJob = async (blob, type) => {
+    const sendMedia = async (blob, type) => {
       const dataUrl = await blobToDataUrl(blob);
       const parts = [];
-      for (let i = 0; i < dataUrl.length; i += CHUNK_SIZE) {
-        parts.push(dataUrl.slice(i, i + CHUNK_SIZE));
-      }
-
-      await waitRateLimit();
-      const msgKey = push(ref(db, "messages")).key;
+      for (let i = 0; i < dataUrl.length; i += CHUNK_SIZE) parts.push(dataUrl.slice(i, i + CHUNK_SIZE));
+      await waitGap();
+      const key = push(ref(db, "messages")).key;
       await update(ref(db), {
-        [`messages/${msgKey}`]: {
-          uid,
+        [`messages/${key}`]: {
+          cid: clientId,
           type,
           mime: blob.type || "application/octet-stream",
           size: blob.size,
           chunkCount: parts.length,
           createdAt: serverTimestamp()
-        },
-        [`rateLimits/${uid}`]: serverTimestamp()
+        }
       });
-
-      for (let idx = 0; idx < parts.length; idx++) {
-        await set(ref(db, `messages/${msgKey}/chunks/${idx}`), parts[idx]);
-        setProgress(((idx + 1) / parts.length) * 100);
-        if (idx < parts.length - 1) await sleep(CHUNK_DELAY_MS);
+      for (let i = 0; i < parts.length; i++) {
+        await set(ref(db, `messages/${key}/chunks/${i}`), parts[i]);
+        setProgress(((i + 1) / parts.length) * 100);
+        if (i < parts.length - 1) await sleep(CHUNK_DELAY_MS);
       }
     };
 
-    const drainQueue = async () => {
+    const drain = async () => {
       if (draining) return;
       draining = true;
-      sendBtn.disabled = true;
       try {
-        while (queue.length > 0) {
-          if (!uid) {
-            appEl.classList.remove("ready");
-            await sleep(500);
-            continue;
-          }
+        while (queue.length) {
           const job = queue.shift();
+          clearErr();
           setProgress(5);
-          if (job.kind === "text") {
-            await sendTextJob(job.text);
-          } else {
-            await sendMediaJob(job.blob, job.type);
-          }
+          if (job.kind === "text") await sendText(job.text);
+          else await sendMedia(job.blob, job.type);
         }
-      } catch (err) {
-        pulseErr(err);
+      } catch (e) {
+        showErr(e);
       } finally {
         draining = false;
-        sendBtn.disabled = false;
-        setProgress(0);
+        setTimeout(() => setProgress(0), 400);
       }
     };
 
-    const enqueue = (job) => {
-      queue.push(job);
-      drainQueue();
-    };
-
-    const classifyFile = (file) => {
-      if (file.type.startsWith("audio/")) return "audio";
-      if (file.type.startsWith("image/")) return "image";
-      if (file.type.startsWith("video/")) return "video";
-      return "file";
-    };
+    const enqueue = (job) => { queue.push(job); drain(); };
+    const classify = (f) => f.type.startsWith("audio/") ? "audio" : f.type.startsWith("image/") ? "image" : f.type.startsWith("video/") ? "video" : "file";
 
     sendBtn.addEventListener("click", () => {
       const text = input.value.trim().slice(0, 1000);
@@ -473,59 +371,34 @@
     });
 
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        sendBtn.click();
-      }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendBtn.click(); }
     });
 
     fileInput.addEventListener("change", () => {
-      const files = Array.from(fileInput.files || []);
+      for (const f of Array.from(fileInput.files || [])) enqueue({ kind: "media", blob: f, type: classify(f) });
       fileInput.value = "";
-      for (const file of files) {
-        enqueue({ kind: "media", blob: file, type: classifyFile(file) });
-      }
     });
 
     micBtn.addEventListener("click", async () => {
-      if (recorder && recorder.state === "recording") {
-        recorder.stop();
-        return;
-      }
+      if (recorder && recorder.state === "recording") { recorder.stop(); return; }
       if (!navigator.mediaDevices?.getUserMedia) return;
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      chunks = [];
+      recChunks = [];
       recorder = new MediaRecorder(stream);
-      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) recChunks.push(e.data); };
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         micBtn.classList.remove("rec");
-        meter.classList.remove("on");
-        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        enqueue({ kind: "media", blob, type: "audio" });
+        enqueue({ kind: "media", blob: new Blob(recChunks, { type: recorder.mimeType || "audio/webm" }), type: "audio" });
         recorder = null;
       };
       recorder.start();
       micBtn.classList.add("rec");
-      meter.classList.add("on");
     });
 
-    onAuthStateChanged(auth, (user) => {
-      if (!user) return;
-      uid = user.uid;
-      appEl.classList.add("ready");
-
-      if (!feedStarted) {
-        feedStarted = true;
-        const cutoff = Date.now() - SEVEN_DAYS_MS;
-        const q = query(ref(db, "messages"), orderByChild("createdAt"), startAt(cutoff));
-        onChildAdded(q, (snap) => renderMessage(snap.key, snap.val()));
-        onChildChanged(q, (snap) => renderMessage(snap.key, snap.val()));
-      }
-      drainQueue();
-    });
-
-    signInAnonymously(auth).catch(pulseErr);
+    const q = query(ref(db, "messages"), orderByChild("createdAt"), limitToLast(100));
+    onChildAdded(q, (s) => renderMsg(s.key, s.val()), showErr);
+    onChildChanged(q, (s) => renderMsg(s.key, s.val()), showErr);
   </script>
 </body>
 </html>
