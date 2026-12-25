@@ -52,6 +52,19 @@
       background: #22c55e;
       width: 12px;
     }
+    .qbar {
+      height: 3px;
+      width: 100%;
+      background: transparent;
+      overflow: hidden;
+    }
+    .qbar > i {
+      display: block;
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width .2s ease;
+    }
     .feed {
       flex: 1;
       overflow-y: auto;
@@ -187,12 +200,13 @@
 <body>
   <div class="app" id="app">
     <div class="status"></div>
+    <div class="qbar"><i id="qfill"></i></div>
     <div class="feed" id="feed"></div>
     <div class="bar">
       <label class="pick" for="fileInput">
         <svg viewBox="0 0 24 24"><path d="M21.44 11.05l-8.49 8.49a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
       </label>
-      <input id="fileInput" type="file" hidden accept="audio/*,image/*,video/*,.pdf,.txt,.zip" />
+      <input id="fileInput" type="file" multiple hidden accept="audio/*,image/*,video/*,.pdf,.txt,.zip" />
 
       <button id="micBtn" type="button">
         <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/><path d="M8 22h8"/></svg>
@@ -212,27 +226,22 @@
     import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
     import { initializeAppCheck, ReCaptchaV3Provider } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app-check.js";
     import {
-      getDatabase, ref, push, update, query, orderByChild, startAt, onChildAdded, serverTimestamp
+      getDatabase, ref, push, set, update, query, orderByChild, startAt, onChildAdded, onChildChanged, serverTimestamp
     } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-database.js";
-    import { getStorage, ref as sRef, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-storage.js";
 
     const firebaseConfig = {
       apiKey: "FIREBASE_API_KEY",
       authDomain: "FIREBASE_AUTH_DOMAIN",
       databaseURL: "FIREBASE_DATABASE_URL",
       projectId: "FIREBASE_PROJECT_ID",
-      storageBucket: "FIREBASE_STORAGE_BUCKET",
       appId: "FIREBASE_APP_ID"
     };
     const RECAPTCHA_SITE_KEY = "RECAPTCHA_V3_SITE_KEY";
 
     const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-    const LIMITS = {
-      audio: 3 * 1024 * 1024,
-      image: 5 * 1024 * 1024,
-      video: 25 * 1024 * 1024,
-      file: 15 * 1024 * 1024
-    };
+    const CHUNK_SIZE = 180000;
+    const CHUNK_DELAY_MS = 220;
+    const SEND_GAP_MS = 3000;
 
     const app = initializeApp(firebaseConfig);
     if (RECAPTCHA_SITE_KEY && !RECAPTCHA_SITE_KEY.startsWith("RECAPTCHA_")) {
@@ -244,9 +253,9 @@
 
     const auth = getAuth(app);
     const db = getDatabase(app);
-    const storage = getStorage(app);
 
     const appEl = document.getElementById("app");
+    const qfill = document.getElementById("qfill");
     const feed = document.getElementById("feed");
     const input = document.getElementById("input");
     const sendBtn = document.getElementById("sendBtn");
@@ -259,6 +268,24 @@
     let recorder = null;
     let chunks = [];
     const seen = new Set();
+    const queue = [];
+    let draining = false;
+    let feedStarted = false;
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    const pulseErr = (err) => {
+      console.error(err);
+      appEl.style.outline = "2px solid #ef4444";
+      setTimeout(() => { appEl.style.outline = ""; }, 1200);
+    };
+
+    const setProgress = (pct) => {
+      qfill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      if (pct >= 100 || pct <= 0) {
+        setTimeout(() => { if (!draining) qfill.style.width = "0%"; }, 500);
+      }
+    };
 
     const fmtTime = (ts) => {
       if (!ts) return "";
@@ -266,42 +293,52 @@
       return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
     };
 
-    const renderMessage = (id, m) => {
-      if (seen.has(id)) return;
-      if (!m || !m.createdAt || (Date.now() - m.createdAt) > SEVEN_DAYS_MS) return;
-      seen.add(id);
+    const assembleSrc = (m) => {
+      if (m.data) return m.data;
+      if (m.url) return m.url;
+      if (Array.isArray(m.chunks) && m.chunks.length) return m.chunks.join("");
+      if (m.chunks && typeof m.chunks === "object") {
+        return Object.keys(m.chunks)
+          .sort((a, b) => Number(a) - Number(b))
+          .map((k) => m.chunks[k])
+          .join("");
+      }
+      return "";
+    };
 
+    const buildMsgEl = (id, m) => {
       const el = document.createElement("div");
       el.className = "msg" + (m.uid === uid ? " mine" : "");
+      el.dataset.id = id;
+      const src = assembleSrc(m);
 
       if (m.type === "text" && m.text) {
         const t = document.createElement("div");
         t.className = "text";
         t.textContent = m.text;
         el.appendChild(t);
-      } else if (m.type === "image" && m.url) {
+      } else if (m.type === "image" && src) {
         const img = document.createElement("img");
-        img.src = m.url;
+        img.src = src;
         img.loading = "lazy";
         el.appendChild(img);
-      } else if (m.type === "video" && m.url) {
+      } else if (m.type === "video" && src) {
         const vid = document.createElement("video");
-        vid.src = m.url;
+        vid.src = src;
         vid.controls = true;
         vid.preload = "metadata";
         el.appendChild(vid);
-      } else if (m.type === "audio" && m.url) {
+      } else if (m.type === "audio" && src) {
         const aud = document.createElement("audio");
-        aud.src = m.url;
+        aud.src = src;
         aud.controls = true;
         aud.preload = "metadata";
         el.appendChild(aud);
-      } else if (m.type === "file" && m.url) {
+      } else if (m.type === "file" && src) {
         const a = document.createElement("a");
         a.className = "file-card";
-        a.href = m.url;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
+        a.href = src;
+        a.download = "file";
         a.innerHTML = `<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6"/><path d="M9 15l3 3 3-3"/></svg>`;
         el.appendChild(a);
       }
@@ -310,31 +347,109 @@
       meta.className = "meta";
       meta.textContent = fmtTime(m.createdAt);
       el.appendChild(meta);
+      return el;
+    };
 
-      feed.appendChild(el);
+    const renderMessage = (id, m) => {
+      if (!m || !m.createdAt || (Date.now() - m.createdAt) > SEVEN_DAYS_MS) return;
+      const existing = feed.querySelector(`[data-id="${id}"]`);
+      const nextEl = buildMsgEl(id, m);
+      if (existing) {
+        existing.replaceWith(nextEl);
+      } else {
+        seen.add(id);
+        feed.appendChild(nextEl);
+      }
       feed.scrollTop = feed.scrollHeight;
     };
 
-    const writeMessage = async (payload) => {
-      if (!uid) return;
-      const now = Date.now();
-      if (now - lastSend < 3000) return;
-      lastSend = now;
+    const waitRateLimit = async () => {
+      const wait = SEND_GAP_MS - (Date.now() - lastSend);
+      if (wait > 0) await sleep(wait);
+      lastSend = Date.now();
+    };
+
+    const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ""));
+      r.onerror = () => reject(r.error || new Error("READ_ERR"));
+      r.readAsDataURL(blob);
+    });
+
+    const sendTextJob = async (text) => {
+      await waitRateLimit();
+      const msgKey = push(ref(db, "messages")).key;
+      await update(ref(db), {
+        [`messages/${msgKey}`]: {
+          uid,
+          type: "text",
+          text,
+          createdAt: serverTimestamp()
+        },
+        [`rateLimits/${uid}`]: serverTimestamp()
+      });
+      setProgress(100);
+    };
+
+    const sendMediaJob = async (blob, type) => {
+      const dataUrl = await blobToDataUrl(blob);
+      const parts = [];
+      for (let i = 0; i < dataUrl.length; i += CHUNK_SIZE) {
+        parts.push(dataUrl.slice(i, i + CHUNK_SIZE));
+      }
+
+      await waitRateLimit();
+      const msgKey = push(ref(db, "messages")).key;
+      await update(ref(db), {
+        [`messages/${msgKey}`]: {
+          uid,
+          type,
+          mime: blob.type || "application/octet-stream",
+          size: blob.size,
+          chunkCount: parts.length,
+          createdAt: serverTimestamp()
+        },
+        [`rateLimits/${uid}`]: serverTimestamp()
+      });
+
+      for (let idx = 0; idx < parts.length; idx++) {
+        await set(ref(db, `messages/${msgKey}/chunks/${idx}`), parts[idx]);
+        setProgress(((idx + 1) / parts.length) * 100);
+        if (idx < parts.length - 1) await sleep(CHUNK_DELAY_MS);
+      }
+    };
+
+    const drainQueue = async () => {
+      if (draining) return;
+      draining = true;
       sendBtn.disabled = true;
       try {
-        const msgKey = push(ref(db, "messages")).key;
-        const updates = {
-          [`messages/${msgKey}`]: {
-            uid,
-            createdAt: serverTimestamp(),
-            ...payload
-          },
-          [`rateLimits/${uid}`]: serverTimestamp()
-        };
-        await update(ref(db), updates);
+        while (queue.length > 0) {
+          if (!uid) {
+            appEl.classList.remove("ready");
+            await sleep(500);
+            continue;
+          }
+          const job = queue.shift();
+          setProgress(5);
+          if (job.kind === "text") {
+            await sendTextJob(job.text);
+          } else {
+            await sendMediaJob(job.blob, job.type);
+          }
+        }
+      } catch (err) {
+        pulseErr(err);
       } finally {
+        draining = false;
         sendBtn.disabled = false;
+        setProgress(0);
       }
+    };
+
+    const enqueue = (job) => {
+      queue.push(job);
+      drainQueue();
     };
 
     const classifyFile = (file) => {
@@ -344,31 +459,12 @@
       return "file";
     };
 
-    const uploadMedia = async (blob, type, ext) => {
-      if (!uid) return;
-      const limit = LIMITS[type] ?? LIMITS.file;
-      if (blob.size === 0 || blob.size > limit) return;
-
-      const path = `chat/${uid}/${Date.now()}_${crypto.randomUUID()}.${ext}`;
-      const storageRef = sRef(storage, path);
-      await uploadBytes(storageRef, blob, { contentType: blob.type || "application/octet-stream" });
-      const url = await getDownloadURL(storageRef);
-
-      await writeMessage({
-        type,
-        url,
-        mediaPath: path,
-        mime: blob.type || "",
-        size: blob.size
-      });
-    };
-
-    sendBtn.addEventListener("click", async () => {
+    sendBtn.addEventListener("click", () => {
       const text = input.value.trim().slice(0, 1000);
       if (!text) return;
       input.value = "";
       input.style.height = "44px";
-      await writeMessage({ type: "text", text });
+      enqueue({ kind: "text", text });
     });
 
     input.addEventListener("input", () => {
@@ -383,13 +479,12 @@
       }
     });
 
-    fileInput.addEventListener("change", async () => {
-      const file = fileInput.files?.[0];
+    fileInput.addEventListener("change", () => {
+      const files = Array.from(fileInput.files || []);
       fileInput.value = "";
-      if (!file) return;
-      const type = classifyFile(file);
-      const ext = (file.name.split(".").pop() || "bin").replace(/[^a-z0-9]/gi, "").toLowerCase();
-      await uploadMedia(file, type, ext || "bin");
+      for (const file of files) {
+        enqueue({ kind: "media", blob: file, type: classifyFile(file) });
+      }
     });
 
     micBtn.addEventListener("click", async () => {
@@ -402,12 +497,12 @@
       chunks = [];
       recorder = new MediaRecorder(stream);
       recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
-      recorder.onstop = async () => {
+      recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         micBtn.classList.remove("rec");
         meter.classList.remove("on");
         const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        await uploadMedia(blob, "audio", "webm");
+        enqueue({ kind: "media", blob, type: "audio" });
         recorder = null;
       };
       recorder.start();
@@ -420,12 +515,17 @@
       uid = user.uid;
       appEl.classList.add("ready");
 
-      const cutoff = Date.now() - SEVEN_DAYS_MS;
-      const q = query(ref(db, "messages"), orderByChild("createdAt"), startAt(cutoff));
-      onChildAdded(q, (snap) => renderMessage(snap.key, snap.val()));
+      if (!feedStarted) {
+        feedStarted = true;
+        const cutoff = Date.now() - SEVEN_DAYS_MS;
+        const q = query(ref(db, "messages"), orderByChild("createdAt"), startAt(cutoff));
+        onChildAdded(q, (snap) => renderMessage(snap.key, snap.val()));
+        onChildChanged(q, (snap) => renderMessage(snap.key, snap.val()));
+      }
+      drainQueue();
     });
 
-    signInAnonymously(auth).catch(() => {});
+    signInAnonymously(auth).catch(pulseErr);
   </script>
 </body>
 </html>
